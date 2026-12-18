@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 // TokenType represents the type of a token
@@ -16,6 +17,7 @@ const (
 	TokenLParen
 	TokenRParen
 	TokenEOF
+	TokenNOT // "-" prefix (e.g., -hello, -"hello world", -(a OR b))
 )
 
 // Token represents a parsed token
@@ -47,6 +49,14 @@ type OrNode struct {
 
 // IsNode implements Node interface
 func (OrNode) IsNode() {}
+
+// NotNode represents an excluded term or group ("-term").
+type NotNode struct {
+	Child Node
+}
+
+// IsNode implements Node interface
+func (NotNode) IsNode() {}
 
 // Node is the interface for AST nodes
 type Node interface {
@@ -85,78 +95,104 @@ func NewParser(query string, opts ...ParserOption) *Parser {
 	return p
 }
 
+// isDelim reports whether r ends an unquoted term or keyword.
+func isDelim(r rune) bool {
+	return unicode.IsSpace(r) || r == '(' || r == ')'
+}
+
+// keywordAt reports whether input[i:] starts with keyword kw followed by a
+// delimiter or the end of input.
+func keywordAt(input string, i int, kw string) bool {
+	if !strings.HasPrefix(input[i:], kw) {
+		return false
+	}
+	if i+len(kw) == len(input) {
+		return true
+	}
+	r, _ := utf8.DecodeRuneInString(input[i+len(kw):])
+	return isDelim(r)
+}
+
 // tokenize splits the query into tokens
 func (p *Parser) tokenize() {
 	input := p.input
 	i := 0
 	for i < len(input) {
-		if unicode.IsSpace(rune(input[i])) {
-			i++
+		r, size := utf8.DecodeRuneInString(input[i:])
+		if unicode.IsSpace(r) { // includes U+3000 IDEOGRAPHIC SPACE
+			i += size
 			continue
 		}
 
-		if input[i] == '(' {
+		if r == '(' {
 			p.tokens = append(p.tokens, Token{Type: TokenLParen, Pos: i})
 			i++
 			continue
 		}
-		if input[i] == ')' {
+		if r == ')' {
 			p.tokens = append(p.tokens, Token{Type: TokenRParen, Pos: i})
 			i++
 			continue
 		}
 
 		// Match AND or OR (case-sensitive, uppercase only)
-		if strings.HasPrefix(input[i:], "AND") && (i+3 == len(input) || unicode.IsSpace(rune(input[i+3])) || input[i+3] == '(' || input[i+3] == ')') {
+		if keywordAt(input, i, "AND") {
 			p.tokens = append(p.tokens, Token{Type: TokenAND, Pos: i})
 			i += 3
 			continue
 		}
-		if strings.HasPrefix(input[i:], "OR") && (i+2 == len(input) || unicode.IsSpace(rune(input[i+2])) || input[i+2] == '(' || input[i+2] == ')') {
+		if keywordAt(input, i, "OR") {
 			p.tokens = append(p.tokens, Token{Type: TokenOR, Pos: i})
 			i += 2
 			continue
 		}
 
+		// "-" directly followed by a term, phrase or group negates it.
+		// A "-" inside a term (e.g., go-sqlite3) is not affected.
+		if r == '-' && i+1 < len(input) {
+			if next, _ := utf8.DecodeRuneInString(input[i+1:]); !unicode.IsSpace(next) && next != ')' {
+				p.tokens = append(p.tokens, Token{Type: TokenNOT, Pos: i})
+				i++
+				continue
+			}
+		}
+
 		// Quoted phrase or unquoted term
-		if input[i] == '"' {
-			startPos := i
+		var term string
+		startPos := i
+		if r == '"' {
 			i++ // skip opening quote
 			start := i
 			for i < len(input) && input[i] != '"' {
 				i++
 			}
-			if i >= len(input) {
-				// Unclosed quote: treat remaining text as term (simple fallback)
-				term := input[start:]
-				term = p.applyLookup(term)
-				if term != "" {
-					p.tokens = append(p.tokens, Token{Type: TokenTerm, Value: term, Pos: startPos})
-				}
-				i = len(input)
-			} else {
-				term := input[start:i]
-				term = p.applyLookup(term)
-				if term != "" {
-					p.tokens = append(p.tokens, Token{Type: TokenTerm, Value: term, Pos: startPos})
-				}
+			// An unclosed quote takes the remaining text as the term.
+			term = input[start:i]
+			if i < len(input) {
 				i++ // skip closing quote
+			}
+		} else {
+			// Regular term (key:value extensions are treated as terms and ignored)
+			for i < len(input) {
+				r, size := utf8.DecodeRuneInString(input[i:])
+				if isDelim(r) {
+					break
+				}
+				i += size
+			}
+			term = input[startPos:i]
+		}
+		if term != "" {
+			term = p.applyLookup(term)
+		}
+		if term == "" {
+			// A removed term also drops the "-" that negated it.
+			if n := len(p.tokens); n > 0 && p.tokens[n-1].Type == TokenNOT {
+				p.tokens = p.tokens[:n-1]
 			}
 			continue
 		}
-
-		// Regular term (key:value extensions are treated as terms and ignored)
-		start := i
-		for i < len(input) && !unicode.IsSpace(rune(input[i])) && input[i] != '(' && input[i] != ')' {
-			i++
-		}
-		term := input[start:i]
-		if term != "" {
-			term = p.applyLookup(term)
-			if term != "" {
-				p.tokens = append(p.tokens, Token{Type: TokenTerm, Value: term, Pos: start})
-			}
-		}
+		p.tokens = append(p.tokens, Token{Type: TokenTerm, Value: term, Pos: startPos})
 	}
 	p.tokens = append(p.tokens, Token{Type: TokenEOF, Pos: len(input)})
 }
@@ -169,115 +205,138 @@ func (p *Parser) applyLookup(term string) string {
 	return term
 }
 
-// Parse builds the AST using a shunting-yard-like approach
+// Parse builds the AST.
+//
+// Precedence, from strongest to weakest:
+//
+//	-x         NOT (prefix)
+//	a AND b    explicit AND
+//	a OR b     OR
+//	a b        implicit AND (juxtaposition)
+//
+// So "a b OR c" means a AND (b OR c), as on X and Google, while
+// "a AND b OR c" means (a AND b) OR c.
 func (p *Parser) Parse() (Node, error) {
-	var stack []Node
-	var opStack []Token
-
-	for {
-		token := p.nextToken()
-		if token.Type == TokenEOF {
-			break
-		}
-		if token.Type == TokenTerm {
-			stack = append(stack, &TermNode{Phrase: token.Value})
-		} else if token.Type == TokenLParen {
-			opStack = append(opStack, token)
-		} else if token.Type == TokenRParen {
-			for len(opStack) > 0 && opStack[len(opStack)-1].Type != TokenLParen {
-				var err error
-				stack, opStack, err = p.applyOp(stack, opStack)
-				if err != nil {
-					return nil, err
-				}
-			}
-			if len(opStack) == 0 {
-				return nil, fmt.Errorf("mismatched parentheses at position %d", token.Pos)
-			}
-			opStack = opStack[:len(opStack)-1] // pop LParen
-		} else if token.Type == TokenAND || token.Type == TokenOR {
-			for len(opStack) > 0 {
-				top := opStack[len(opStack)-1]
-				if top.Type == TokenLParen {
-					break
-				}
-				// Apply higher or equal precedence operators
-				if (token.Type == TokenOR && top.Type == TokenAND) ||
-					(token.Type == TokenAND && top.Type == TokenAND) ||
-					(token.Type == TokenOR && top.Type == TokenOR) {
-					var err error
-					stack, opStack, err = p.applyOp(stack, opStack)
-					if err != nil {
-						return nil, err
-					}
-				} else {
-					break
-				}
-			}
-			opStack = append(opStack, token)
-		}
+	p.current = 0
+	if p.peek().Type == TokenEOF {
+		return nil, fmt.Errorf("invalid expression")
 	}
-
-	// Apply remaining operators
-	for len(opStack) > 0 {
-		if opStack[len(opStack)-1].Type == TokenLParen {
-			pos := opStack[len(opStack)-1].Pos
-			return nil, fmt.Errorf("mismatched parentheses at position %d", pos)
+	node, err := p.parseImplicitAnd()
+	if err != nil {
+		return nil, err
+	}
+	if tok := p.peek(); tok.Type != TokenEOF {
+		if tok.Type == TokenRParen {
+			return nil, fmt.Errorf("mismatched parentheses at position %d", tok.Pos)
 		}
-		var err error
-		stack, opStack, err = p.applyOp(stack, opStack)
+		return nil, fmt.Errorf("unexpected token at position %d", tok.Pos)
+	}
+	return node, nil
+}
+
+func startsOperand(t TokenType) bool {
+	return t == TokenTerm || t == TokenLParen || t == TokenNOT
+}
+
+func (p *Parser) parseImplicitAnd() (Node, error) {
+	left, err := p.parseOr()
+	if err != nil {
+		return nil, err
+	}
+	for startsOperand(p.peek().Type) {
+		right, err := p.parseOr()
 		if err != nil {
 			return nil, err
 		}
+		left = &AndNode{Left: left, Right: right}
 	}
+	return left, nil
+}
 
-	// If no explicit operators, apply implicit AND (required minimum behavior)
-	if len(stack) > 1 {
-		for len(stack) > 1 {
-			left := stack[0]
-			right := stack[1]
-			stack = append([]Node{&AndNode{Left: left, Right: right}}, stack[2:]...)
+func (p *Parser) parseOr() (Node, error) {
+	left, err := p.parseAnd()
+	if err != nil {
+		return nil, err
+	}
+	for p.peek().Type == TokenOR {
+		p.next()
+		right, err := p.parseAnd()
+		if err != nil {
+			return nil, err
 		}
+		left = &OrNode{Left: left, Right: right}
 	}
-
-	if len(stack) != 1 {
-		return nil, fmt.Errorf("invalid expression")
-	}
-	return stack[0], nil
+	return left, nil
 }
 
-// applyOp pops an operator and applies it to the top two nodes on the stack
-func (p *Parser) applyOp(stack []Node, opStack []Token) ([]Node, []Token, error) {
-	if len(stack) < 2 {
-		return nil, nil, fmt.Errorf("invalid expression")
+func (p *Parser) parseAnd() (Node, error) {
+	left, err := p.parseUnary()
+	if err != nil {
+		return nil, err
 	}
-	if len(opStack) < 1 {
-		return nil, nil, fmt.Errorf("invalid expression")
+	for p.peek().Type == TokenAND {
+		p.next()
+		right, err := p.parseUnary()
+		if err != nil {
+			return nil, err
+		}
+		left = &AndNode{Left: left, Right: right}
 	}
-	op := opStack[len(opStack)-1]
-	opStack = opStack[:len(opStack)-1]
-	right := stack[len(stack)-1]
-	left := stack[len(stack)-2]
-	stack = stack[:len(stack)-2]
-
-	var node Node
-	if op.Type == TokenAND {
-		node = &AndNode{Left: left, Right: right}
-	} else {
-		node = &OrNode{Left: left, Right: right}
-	}
-	stack = append(stack, node)
-	return stack, opStack, nil
+	return left, nil
 }
 
-// nextToken returns the next token in the stream
-func (p *Parser) nextToken() Token {
+func (p *Parser) parseUnary() (Node, error) {
+	if p.peek().Type == TokenNOT {
+		p.next()
+		child, err := p.parseUnary()
+		if err != nil {
+			return nil, err
+		}
+		return &NotNode{Child: child}, nil
+	}
+	return p.parsePrimary()
+}
+
+func (p *Parser) parsePrimary() (Node, error) {
+	tok := p.next()
+	switch tok.Type {
+	case TokenTerm:
+		return &TermNode{Phrase: tok.Value}, nil
+	case TokenLParen:
+		if p.peek().Type == TokenRParen {
+			return nil, fmt.Errorf("empty parentheses at position %d", tok.Pos)
+		}
+		node, err := p.parseImplicitAnd()
+		if err != nil {
+			return nil, err
+		}
+		if p.peek().Type != TokenRParen {
+			return nil, fmt.Errorf("mismatched parentheses at position %d", tok.Pos)
+		}
+		p.next()
+		return node, nil
+	case TokenRParen:
+		return nil, fmt.Errorf("mismatched parentheses at position %d", tok.Pos)
+	default:
+		return nil, fmt.Errorf("invalid expression at position %d", tok.Pos)
+	}
+}
+
+// peek returns the current token without consuming it
+func (p *Parser) peek() Token {
 	if p.current >= len(p.tokens) {
-		return Token{Type: TokenEOF}
+		return Token{Type: TokenEOF, Pos: len(p.input)}
 	}
-	token := p.tokens[p.current]
-	p.current++
-	return token
+	return p.tokens[p.current]
+}
+
+// next consumes and returns the current token
+func (p *Parser) next() Token {
+	tok := p.peek()
+	if p.current < len(p.tokens) {
+		p.current++
+	}
+	return tok
 }
 
 // Match determines whether the event content matches the query
@@ -310,6 +369,8 @@ func eval(node Node, contentLower string) bool {
 		return eval(n.Left, contentLower) && eval(n.Right, contentLower)
 	case *OrNode:
 		return eval(n.Left, contentLower) || eval(n.Right, contentLower)
+	case *NotNode:
+		return !eval(n.Child, contentLower)
 	default:
 		return false
 	}

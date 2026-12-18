@@ -2,11 +2,16 @@ package mongodb
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 
 	"github.com/mattn/go-searchquery"
 )
+
+// ErrUnsupportedNot is returned by ToTextSearch for an exclusion of a group
+// (e.g., -(a OR b)); $text negates only words and phrases.
+var ErrUnsupportedNot = errors.New("mongodb: $text can exclude only words and phrases")
 
 // ToTextSearch converts a search query to MongoDB $text search format
 // Example: "hello world" -> {"$text": {"$search": "hello world"}}
@@ -23,7 +28,10 @@ func ToTextSearch(query string, opts ...searchquery.ParserOption) (string, error
 		return "", err
 	}
 
-	searchString := nodeToTextSearch(ast)
+	searchString, err := nodeToTextSearch(ast)
+	if err != nil {
+		return "", err
+	}
 	result := map[string]interface{}{
 		"$text": map[string]interface{}{
 			"$search": searchString,
@@ -39,28 +47,50 @@ func ToTextSearch(query string, opts ...searchquery.ParserOption) (string, error
 }
 
 // nodeToTextSearch recursively converts AST nodes to MongoDB text search string
-func nodeToTextSearch(node searchquery.Node) string {
+func nodeToTextSearch(node searchquery.Node) (string, error) {
 	switch n := node.(type) {
 	case *searchquery.TermNode:
 		// Check if it's a phrase (contains spaces)
 		if strings.Contains(n.Phrase, " ") {
 			// Phrase: keep quotes for exact match
-			return fmt.Sprintf("\"%s\"", strings.Trim(n.Phrase, "\""))
+			return fmt.Sprintf("\"%s\"", strings.Trim(n.Phrase, "\"")), nil
 		}
 		// Single term - wrap in quotes for required term (AND behavior)
-		return fmt.Sprintf("\"%s\"", n.Phrase)
+		return fmt.Sprintf("\"%s\"", n.Phrase), nil
 	case *searchquery.AndNode:
 		// MongoDB: quoted terms are required (AND)
-		left := nodeToTextSearch(n.Left)
-		right := nodeToTextSearch(n.Right)
-		return left + " " + right
+		left, err := nodeToTextSearch(n.Left)
+		if err != nil {
+			return "", err
+		}
+		right, err := nodeToTextSearch(n.Right)
+		if err != nil {
+			return "", err
+		}
+		return left + " " + right, nil
 	case *searchquery.OrNode:
 		// MongoDB: unquoted terms for OR
-		left := removeQuotes(nodeToTextSearch(n.Left))
-		right := removeQuotes(nodeToTextSearch(n.Right))
-		return left + " " + right
+		left, err := nodeToTextSearch(n.Left)
+		if err != nil {
+			return "", err
+		}
+		right, err := nodeToTextSearch(n.Right)
+		if err != nil {
+			return "", err
+		}
+		return removeQuotes(left) + " " + removeQuotes(right), nil
+	case *searchquery.NotNode:
+		// MongoDB: -word excludes a word, -"phrase" a phrase
+		t, ok := n.Child.(*searchquery.TermNode)
+		if !ok {
+			return "", ErrUnsupportedNot
+		}
+		if strings.Contains(t.Phrase, " ") {
+			return fmt.Sprintf("-\"%s\"", strings.Trim(t.Phrase, "\"")), nil
+		}
+		return "-" + t.Phrase, nil
 	default:
-		return ""
+		return "", nil
 	}
 }
 
@@ -132,6 +162,10 @@ func nodeToRegexQuery(node searchquery.Node, field string) interface{} {
 		right := nodeToRegexQuery(n.Right, field)
 		return map[string]interface{}{
 			"$or": []interface{}{left, right},
+		}
+	case *searchquery.NotNode:
+		return map[string]interface{}{
+			"$nor": []interface{}{nodeToRegexQuery(n.Child, field)},
 		}
 	default:
 		return map[string]interface{}{}

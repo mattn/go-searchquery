@@ -31,11 +31,6 @@ func TestToQueryString(t *testing.T) {
 			expected: `"hello world"`,
 		},
 		{
-			name:     "complex AND OR",
-			input:    "cat AND (dog OR mouse)",
-			expected: "+cat +(dog mouse)",
-		},
-		{
 			name:     "multiple terms with AND",
 			input:    "apple AND banana AND cherry",
 			expected: "+apple +banana +cherry",

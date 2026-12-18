@@ -25,7 +25,7 @@ func TestToBoolean(t *testing.T) {
 		{
 			name:  "phrase search",
 			query: `"hello world"`,
-			want:  `"hello world"`,
+			want:  `+"hello world"`,
 		},
 		{
 			name:  "three terms",
@@ -35,7 +35,7 @@ func TestToBoolean(t *testing.T) {
 		{
 			name:  "phrase with multiple words",
 			query: `"quick brown fox"`,
-			want:  `"quick brown fox"`,
+			want:  `+"quick brown fox"`,
 		},
 		{
 			name:  "empty query",
@@ -45,7 +45,7 @@ func TestToBoolean(t *testing.T) {
 		{
 			name:  "multiple phrases",
 			query: `"hello world" "test case"`,
-			want:  `"hello world" "test case"`,
+			want:  `+"hello world" +"test case"`,
 		},
 	}
 

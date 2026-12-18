@@ -48,9 +48,13 @@ func main() {
     query, _ = bleve.ToQueryString(`"hello world"`)
     fmt.Println(query) // Output: "hello world"
     
-    // Complex query
-    query, _ = bleve.ToQueryString("cat AND (dog OR mouse)")
-    fmt.Println(query) // Output: +cat +(dog mouse)
+    // Exclusion
+    query, _ = bleve.ToQueryString("hello -world")
+    fmt.Println(query) // Output: +hello -world
+
+    // Nested groups cannot be expressed in the query string syntax
+    _, err := bleve.ToQueryString("cat AND (dog OR mouse)")
+    fmt.Println(err) // bleve.ErrUnsupportedQuery
 }
 ```
 
@@ -138,11 +142,16 @@ func main() {
 | `hello OR world` | `hello world` | Explicit OR (optional terms) |
 | `"hello world"` | `"hello world"` | Phrase search |
 | `cat AND dog` | `+cat +dog` | Explicit AND |
-| `(cat OR dog)` | `(cat dog)` | Grouped OR |
+| `(cat OR dog)` | `cat dog` | Grouped OR |
+| `hello -world` | `+hello -world` | Exclusion |
+| `cat (dog OR mouse)` | error | Nested groups are not supported |
 
 ## Notes
 
 - In Bleve/Lucene syntax, the `+` prefix indicates a required term (AND logic)
 - Terms without `+` or `-` are optional (OR logic by default)
+- Bleve's query string has no grouping (parentheses are not operators), so a query must be
+  either a list of OR-ed terms or a list of required/excluded terms. Other queries return
+  `ErrUnsupportedQuery`; build a `query.BooleanQuery` with the Bleve API for those
 - Phrase queries use double quotes to match exact sequences
 - Special characters in terms are escaped automatically

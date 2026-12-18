@@ -49,7 +49,7 @@ func main() {
     // Phrase search example
     phraseQuery := `"hello world"`
     mysqlQuery, _ = mysql.ToBoolean(phraseQuery)
-    // mysqlQuery = "\"hello world\""
+    // mysqlQuery = "+\"hello world\""
 }
 ```
 
@@ -58,14 +58,19 @@ func main() {
 | Input Query | MySQL Boolean Mode |
 |-------------|-------------------|
 | `hello world` | `+hello +world` |
-| `"hello world"` | `"hello world"` |
+| `"hello world"` | `+"hello world"` |
 | `cat dog bird` | `+cat +dog +bird` |
+| `hello OR world` | `hello world` |
+| `cat (dog OR bird)` | `+cat +(dog bird)` |
+| `vim -neovim` | `+vim -neovim` |
 
 ## Features
 
 - **Required Terms**: The `+` prefix marks terms as required (AND logic)
 - **Phrase Search**: Quoted phrases are preserved for exact matching
-- **OR Support**: Terms without `+` prefix (OR behavior)
+- **OR Support**: Terms without `+` prefix (OR behavior); groups are wrapped in parentheses
+- **Exclusion**: `-term` and `-(group)` map to the `-` operator. An exclusion inside OR
+  (`a OR -b`) cannot be expressed and returns `ErrUnsupportedNot`
 - **Special Character Handling**: Properly escapes MySQL boolean mode special characters
 
 ## Notes

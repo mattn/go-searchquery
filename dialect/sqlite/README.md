@@ -55,12 +55,20 @@ func main() {
 | `hello world` | `hello AND world` |
 | `"hello world"` | `"hello world"` |
 | `cat dog bird` | `cat AND dog AND bird` |
+| `vim emacs OR nano` | `vim AND (emacs OR nano)` |
+| `(a b) OR c` | `(a AND b) OR c` |
+| `vim -neovim` | `vim NOT neovim` |
+| `a -(b OR c)` | `a NOT (b OR c)` |
+| `go-sqlite3` | `"go-sqlite3"` |
 
 ## Features
 
 - **Implicit AND**: Multiple terms use `AND` keyword
 - **Phrase Search**: Quoted phrases remain quoted
-- **OR Support**: Explicit OR operators are preserved
+- **OR Support**: Explicit OR operators are preserved, with parentheses where FTS5 precedence differs
+- **Exclusion**: `-term` becomes `NOT term`. FTS5's `NOT` is binary, so an exclusion needs a
+  positive term ANDed with it; `-a` alone or `a OR -b` returns `ErrUnsupportedNot`
+- **Quoting**: Terms that are not FTS5 barewords (e.g., containing `-`) are quoted
 - **Simple Syntax**: Clean, readable query format
 
 ## Notes

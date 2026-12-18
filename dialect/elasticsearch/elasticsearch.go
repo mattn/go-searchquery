@@ -44,6 +44,8 @@ func nodeToQueryString(node searchquery.Node) string {
 		left := nodeToQueryString(n.Left)
 		right := nodeToQueryString(n.Right)
 		return fmt.Sprintf("(%s OR %s)", left, right)
+	case *searchquery.NotNode:
+		return "NOT " + nodeToQueryString(n.Child)
 	default:
 		return ""
 	}
@@ -86,8 +88,9 @@ type BoolQuery struct {
 
 // BoolClause contains must, should, etc.
 type BoolClause struct {
-	Must   []interface{} `json:"must,omitempty"`
-	Should []interface{} `json:"should,omitempty"`
+	Must    []interface{} `json:"must,omitempty"`
+	Should  []interface{} `json:"should,omitempty"`
+	MustNot []interface{} `json:"must_not,omitempty"`
 }
 
 // ToMatchQuery converts a search query to Elasticsearch Match Query DSL
@@ -145,6 +148,12 @@ func nodeToMatchQuery(node searchquery.Node, field string) interface{} {
 		return map[string]interface{}{
 			"bool": map[string]interface{}{
 				"should": []interface{}{left, right},
+			},
+		}
+	case *searchquery.NotNode:
+		return map[string]interface{}{
+			"bool": map[string]interface{}{
+				"must_not": []interface{}{nodeToMatchQuery(n.Child, field)},
 			},
 		}
 	default:

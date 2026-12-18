@@ -24,6 +24,8 @@ func usage() {
 	fmt.Fprint(os.Stderr, "\nQuery Syntax:\n")
 	fmt.Fprint(os.Stderr, "  - Multiple terms are treated as implicit AND\n")
 	fmt.Fprint(os.Stderr, "  - Use quotes for phrases: \"hello world\"\n")
+	fmt.Fprint(os.Stderr, "  - OR and grouping: (vim OR emacs) plugin\n")
+	fmt.Fprint(os.Stderr, "  - Exclude with -: vim -neovim\n")
 	fmt.Fprint(os.Stderr, "  - Case-insensitive substring matching\n")
 	fmt.Fprint(os.Stderr, "\nExamples:\n")
 	fmt.Fprint(os.Stderr, "  query \"hello world\" file.txt\n")

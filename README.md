@@ -249,6 +249,22 @@ This library implements a search syntax similar to popular search engines like X
 - **Case-Insensitive**: `HELLO` matches "hello", "Hello", "HELLO", etc.
 - **Substring Matching**: `wor` matches "world", "work", "sword", etc.
 - **Phrase Search**: `"hello world"` matches the exact phrase (contiguous)
+- **OR**: `vim OR emacs` matches content containing either term (`OR` and `AND` must be uppercase)
+- **Grouping**: `(vim OR emacs) plugin`
+- **Exclusion**: `vim -neovim` excludes content containing "neovim"; also `-"hello world"` and `-(a OR b)`.
+  A `-` inside a term (e.g., `go-sqlite3`) is literal.
+- **Full-width spaces** (U+3000) separate terms like ASCII spaces
+
+### Operator Precedence
+
+From strongest to weakest:
+
+| Operator | Example | Meaning |
+|----------|---------|---------|
+| `-` (exclusion) | `-a b` | (NOT a) AND b |
+| `AND` (explicit) | `a AND b OR c` | (a AND b) OR c |
+| `OR` | `a OR b AND c` | a OR (b AND c) |
+| implicit AND (space) | `a b OR c` | a AND (b OR c), as on X and Google |
 
 ### Examples
 
@@ -266,7 +282,16 @@ Match("Hello World", "HELLO")  // true
 
 // Substring matching
 Match("Hello World", "wor")    // true
+
+// OR, grouping and exclusion
+Match("I use vim", "vim OR emacs")          // true
+Match("I use vim and neovim", "vim -neovim") // false
+Match("a cat", "(cat dog) OR bird")         // false
 ```
+
+Not every dialect can express every query. When a query cannot be converted
+faithfully, the dialect returns an error (e.g., `sqlite.ErrUnsupportedNot` for
+`-a` alone, since FTS5's `NOT` is binary) instead of a query with a different meaning.
 
 ## Use Cases
 

@@ -153,6 +153,8 @@ func nodeToString(node searchquery.Node) string {
 		return "(" + nodeToString(n.Left) + " AND " + nodeToString(n.Right) + ")"
 	case *searchquery.OrNode:
 		return "(" + nodeToString(n.Left) + " OR " + nodeToString(n.Right) + ")"
+	case *searchquery.NotNode:
+		return "-" + nodeToString(n.Child)
 	default:
 		return ""
 	}
